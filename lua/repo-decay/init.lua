@@ -11,9 +11,11 @@ local RD = {}
 local default_config = {
   -- Heat halves daily
   half_life = 60 * 60 * 24,
-  -- Prune items below this heat value
+  -- Prune items below this heat values
+  --   Set to zero to disable prune by heat
   prune_heat = 1.0 / 128.0,
   -- Prune oldest items past this quantity
+  --   Set to zero to disable prune by count
   prune_count = 10
 }
 
@@ -145,12 +147,14 @@ RD.iterateRepoData = function()
   local snapshot = {}
   local prune = {}
 
+  local prune_heat = getConfig('prune_heat')
+
   -- snapshot current heat levels
   for r,d in pairs(allRepos) do
     local heat = currentHeat(timeStamp, d)
 
     -- remove items below minimum heat
-    if heat > (actual_config or default_config).prune_heat then
+    if heat > prune_heat then
       table.insert(snapshot, { path = r, heat = heat })
     else
       table.insert(prune, r)
@@ -161,10 +165,13 @@ RD.iterateRepoData = function()
     return a.heat > b.heat
   end)
 
-  -- iterate backwards from the end, removing items past the configured count
-  for i=#snapshot, (actual_config or default_config).prune_count + 1, -1 do
-    table.insert(prune, snapshot.path)
-    table.remove(snapshot, i)
+  local prune_count = getConfig('prune_count')
+  if prune_count > 0 then
+    -- iterate backwards from the end, removing items past the configured count
+    for i=#snapshot, prune_count + 1, -1 do
+      table.insert(prune, snapshot.path)
+      table.remove(snapshot, i)
+    end
   end
 
   if #prune > 0 then

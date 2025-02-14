@@ -33,7 +33,7 @@ local MakeNavButton = function(dir, heat, buttonOpts, fn)
   opts['keymap'] = nil
 
   local hl = 'markdownH2'
-  if heat < 3.00 then
+  if heat < 2.00 then
     hl = 'markdownH6'
   end
 
