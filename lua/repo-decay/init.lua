@@ -2,16 +2,43 @@ local Path = require("plenary.path")
 
 local dataStorePath = string.format("%s/repo-decay.json", vim.fn.stdpath("data"))
 
+-- probably should invert the name of these
 local dataStore = Path:new(dataStorePath)
 local allRepos = {}
+
+
+local RD = {}
+local default_config = {
+  -- Heat halves daily
+  half_life = 60 * 60 * 24,
+  -- Prune items below this heat value
+  prune_heat = 1.0 / 128.0,
+  -- Prune oldest items past this quantity
+  prune_count = 10
+}
+
+local actual_config = nil
+
+local getConfig = function(key)
+  if actual_config ~= nil then
+    if actual_config[key] ~= nil then
+      return actual_config[key]
+    end
+  end
+
+  return default_config[key]
+end
+
 
 local load = function()
   allRepos = vim.json.decode(dataStore:read())
 end
 
+
 local save = function()
   dataStore:write(vim.json.encode(allRepos), "w")
 end
+
 
 if dataStore:exists() then
   load()
@@ -19,12 +46,14 @@ else
   save()
 end
 
+
 local makeRecord = function()
   return {
     heat = 1.0,
     timeStamp = os.time()
   }
 end
+
 
 local getRepoRoot = function(path)
   local pathFix = path:gsub([[/]], [[\]])
@@ -42,6 +71,7 @@ local getRepoRoot = function(path)
   end
 end
 
+
 local getRepoData = function(repoPath)
   local result = allRepos[repoPath]
   if result == nil then
@@ -52,12 +82,15 @@ local getRepoData = function(repoPath)
   return result
 end
 
-local currentHeat = function(timeStampNow, repoData)
-  local dayDelta = os.difftime(timeStampNow, repoData.timeStamp) / (24.0 * 60.0 * 60.0)
-  local decayRate = 0.5
 
-  return math.exp(math.log(decayRate) * dayDelta) * repoData.heat
+local currentHeat = function(timeStampNow, repoData)
+  local half_life = getConfig('half_life')
+  local dayDelta = os.difftime(timeStampNow, repoData.timeStamp) / half_life
+
+  -- reduce heat by the amount of half-lives that have passed (continuously)
+  return math.exp(math.log(0.5) * dayDelta) * repoData.heat
 end
+
 
 local incrementRepo = function(repoData)
   local timeStamp = os.time()
@@ -67,12 +100,19 @@ local incrementRepo = function(repoData)
   repoData.timeStamp = timeStamp
 end
 
-local onFileTouched = function(path)
-  local repoPath = getRepoRoot(path)
 
-  if repoPath ~= nil then
-    incrementRepo(getRepoData(repoPath))
+local onFileTouched = function(path)
+  if allRepos[path] ~= nil then
+    -- shortcut for known repo path 
+    incrementRepo(getRepoData(path))
     save()
+  else
+    local repoPath = getRepoRoot(path)
+
+    if repoPath ~= nil then
+      incrementRepo(getRepoData(repoPath))
+      save()
+    end
   end
 end
 
@@ -90,21 +130,17 @@ local startAutoCmd = function()
   })
 end
 
-local RD = {}
-local default_config = {
-  prune_heat = 1.0 / 128.0
-}
-
-local actual_config = nil
-
 RD.setup = function(config)
-  actual_config = config or default_config
+  actual_config = {}
+  for k,v in pairs(default_config) do
+    actual_config[k] = (config or default_config)[k] or v
+  end
 
   startAutoCmd()
 end
 
 -- Iterate them descending by heat
-RD.iterateRepos = function()
+RD.iterateRepoData = function()
   local timeStamp = os.time()
   local snapshot = {}
   local prune = {}
@@ -113,11 +149,22 @@ RD.iterateRepos = function()
   for r,d in pairs(allRepos) do
     local heat = currentHeat(timeStamp, d)
 
+    -- remove items below minimum heat
     if heat > (actual_config or default_config).prune_heat then
       table.insert(snapshot, { path = r, heat = heat })
     else
       table.insert(prune, r)
     end
+  end
+
+  table.sort(snapshot, function(a, b)
+    return a.heat > b.heat
+  end)
+
+  -- iterate backwards from the end, removing items past the configured count
+  for i=#snapshot, (actual_config or default_config).prune_count + 1, -1 do
+    table.insert(prune, snapshot.path)
+    table.remove(snapshot, i)
   end
 
   if #prune > 0 then
@@ -128,19 +175,34 @@ RD.iterateRepos = function()
     save()
   end
 
-  table.sort(snapshot, function(a, b)
-    return a.heat > b.heat
-  end)
-
   local i = 0
   return function()
     i = i + 1
     if snapshot[i] == nil then
       return nil
     else
-      return snapshot[i].path
+      return snapshot[i]
     end
   end
+end
+
+RD.iterateRepos = function()
+  local iter = RD.iterateRepoData()
+  return function()
+    local repo = iter()
+    if repo ~= nil then
+      return repo.path
+    end
+    return nil
+  end
+end
+
+RD.getRepoData = function()
+  local results = {}
+  for repo in RD.iterateRepoData() do
+    table.insert(results, repo)
+  end
+  return results
 end
 
 -- Collect the iterator
@@ -151,6 +213,7 @@ RD.getRepos = function()
   end
   return results
 end
+
 
 RD.touch = onFileTouched
 
