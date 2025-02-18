@@ -85,8 +85,6 @@ RDS.format = {
       v.hl = item.hl
     end
 
-    vim.print(vim.inspect(result))
-
     return result
   end
 }
