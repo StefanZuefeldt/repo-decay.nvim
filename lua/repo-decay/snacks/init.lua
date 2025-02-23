@@ -1,19 +1,47 @@
-local RDS = {}
-RDS.formatkey = "rdfile"
+local M = {}
+M.format_key = "rdproject"
 
-local MakeNavItem = function(dir, hl, fn)
+local option_keys = {
+  "limit",
+  "heat_levels",
+  "action"
+}
+
+---@class repo-decay.snacks.Options
+---@field limit? number Limits the number of results.  Default nil.
+---@field heat_levels repo-decay.snacks.HeatLevel[] Ordered array of heat levels - applies the first matching heat level found
+---@field action fun(directory:string,dashboard:snacks.dashboard.Class) Action to run upon selecting the given project directory
+
+---@class repo-decay.snacks.HeatLevel
+---@field heat number? Minimum heat level to apply the given highlight
+---@field hl string The highlight group to apply when the project is at or above the given heat level
+
+local default_options = {
+  limit = nil,
+
+  heat_levels = {
+    { heat = 8.0, hl = "markdownH1" },
+    { heat = 2.0, hl = "markdownH2" },
+    { heat = 0.25, hl = "markdownH5" },
+    { hl = "markdownH6" }
+  },
+
+  action = nil
+}
+
+local make_nav_item = function(dir, hl, fn)
   return {
-    rdfile = dir,
+    rdproject = dir,
     hl = hl,
     icon = "directory",
-    action = function() fn(dir) end,
+    action = function(dashboard) fn(dir, dashboard) end,
     autokey = true
   }
 end
 
 
-local GetHeatHighlight = function(options, heat)
-  for _,h in pairs(options.heatLevels) do
+local get_heat_highlight = function(options, heat)
+  for _,h in pairs(options.heat_levels) do
     if h.heat == nil or heat > h.heat then
       return h.hl
     end
@@ -21,18 +49,18 @@ local GetHeatHighlight = function(options, heat)
 end
 
 
-local LoadReposSection = function(Dashboard, options, onSelect)
+local load_repos_section = function(dashboard, options, action)
   local rd = require('repo-decay')
   local section = {}
 
   local count = 0
 
-  for repo in rd.iterateRepoData() do
+  for repo in rd.iterate_repo_data() do
     local dir = repo.path
-    table.insert(section, MakeNavItem(repo.path, GetHeatHighlight(options, repo.heat), function()
+    table.insert(section, make_nav_item(repo.path, get_heat_highlight(options, repo.heat), function()
       rd.touch(dir)
-      Dashboard:update()
-      onSelect(dir)
+      dashboard:update()
+      action(dir)
     end))
 
     count = count + 1
@@ -45,34 +73,14 @@ local LoadReposSection = function(Dashboard, options, onSelect)
 end
 
 
-local optionKeys = {
-  "limit",
-  "heatLevels",
-  "onSelect"
-}
 
-
-local defaultOptions = {
-  limit = nil,
-
-  -- Todo: Replace default heatLevels highlights with something more.. rigorous?
-  heatLevels = {
-    { heat = 8.0, hl = "markdownH1" },
-    { heat = 2.0, hl = "markdownH2" },
-    { heat = 0.25, hl = "markdownH5" },
-    { hl = "markdownH6" }
-  },
-
-  onSelect = nil
-}
-
-RDS.format = {
+M.format = {
   priority = 100,
 
   format = function(item, opts)
     local clone = {}
     for k,v in pairs(item) do
-      if k == "rdfile" then
+      if k == "rdproject" then
         clone.file = v
       else
         clone[k] = v
@@ -90,33 +98,34 @@ RDS.format = {
 }
 
 
-RDS.createSection = function(Dashboard, options, onSelect)
+M.create_section = function(dashboard, options, action)
   local opts = {}
 
-  for _,k in pairs(optionKeys) do
-    opts[k] = options[k] or defaultOptions[k]
+  for _,k in pairs(option_keys) do
+    opts[k] = options[k] or default_options[k]
   end
 
-  return LoadReposSection(Dashboard, opts, onSelect)
+  return load_repos_section(dashboard, opts, action)
 end
 
-RDS.dashboard_extension = {
+
+M.dashboard_extension = {
   formats = {
-    [RDS.formatkey] = RDS.format
+    [M.format_key] = M.format
   },
   templates = {
-    recent_files_heat = function(options)
+    repo_decay_projects = function(options)
       local opts = {}
 
-      for _,k in pairs(optionKeys) do
-        opts[k] = options[k] or defaultOptions[k]
+      for _,k in pairs(option_keys) do
+        opts[k] = options[k] or default_options[k]
       end
 
       return function(dashboard)
-        return LoadReposSection(dashboard, opts, opts.onSelect)
+        return load_repos_section(dashboard, opts, opts.action)
       end
     end
   }
 }
 
-return RDS
+return M

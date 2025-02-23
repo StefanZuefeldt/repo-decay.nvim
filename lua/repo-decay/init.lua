@@ -1,17 +1,28 @@
 local Path = require("plenary.path")
 
-local dataStorePath = string.format("%s/repo-decay.json", vim.fn.stdpath("data"))
+local data_store_name = string.format("%s/repo-decay.json", vim.fn.stdpath("data"))
 
 -- probably should invert the name of these
-local dataStore = Path:new(dataStorePath)
-local allRepos = {}
+local data_store_path = Path:new(data_store_name)
+local all_repos = {}
 
+local M = {}
 
-local RD = {}
+---@class repo-decay.Config
+---@field half_life? number Amount of time for all heat to be halved. Default is one day.
+---@field max_decay? number Maximum number of half-lives that can be processed at a time. Default is one.
+---@field prune_heat? number The heat threshold below which repositories are pruned. Default is 1/128 (Seven half-lives).
+---@field prune_count? number The maximum number of repositories tracked, beyond which the coldest are pruned. 
+
 local default_config = {
   -- Heat halves daily
   half_life = 60 * 60 * 24,
+  -- Maximum amount of heat decay in a single step
+  --   Default is 1.0 - one full half life.
+  --   Set to zero to enable unbounded decay
+  max_decay = 1.0,
   -- Prune items below this heat values
+  --   Default is 1/128 - seven days of no activity to prune
   --   Set to zero to disable prune by heat
   prune_heat = 1.0 / 128.0,
   -- Prune oldest items past this quantity
@@ -21,7 +32,7 @@ local default_config = {
 
 local actual_config = nil
 
-local getConfig = function(key)
+local get_config = function(key)
   if actual_config ~= nil then
     if actual_config[key] ~= nil then
       return actual_config[key]
@@ -33,38 +44,38 @@ end
 
 
 local load = function()
-  allRepos = vim.json.decode(dataStore:read())
+  all_repos = vim.json.decode(data_store_path:read())
 end
 
 
 local save = function()
-  dataStore:write(vim.json.encode(allRepos), "w")
+  data_store_path:write(vim.json.encode(all_repos), "w")
 end
 
-
-if dataStore:exists() then
+if data_store_path:exists() then
   load()
 else
   save()
 end
 
 
-local makeRecord = function()
+local make_record = function()
   return {
     heat = 1.0,
-    timeStamp = os.time()
+    timestamp = os.time()
   }
 end
 
 
-local getRepoRoot = function(path)
-  local pathFix = path:gsub([[/]], [[\]])
-  local pathPath = Path:new(pathFix)
-  if not pathPath:is_dir() then
-    pathPath = pathPath:parent()
+local get_repo_root = function(path)
+  -- Do this on windows only
+  local path_fix = path:gsub([[/]], [[\]])
+  local path_path = Path:new(path_fix)
+  if not path_path:is_dir() then
+    path_path = path_path:parent()
   end
 
-  local result = vim.fn.systemlist({"git", "-C", pathPath:absolute(), "rev-parse", "--show-toplevel"})
+  local result = vim.fn.systemlist({"git", "-C", path_path:absolute(), "rev-parse", "--show-toplevel"})
 
   if (vim.shell_error ~= 0 and vim.shell_error ~= nil) or (#result > 0 and vim.startswith(result[1], "fatal:")) then
     return nil
@@ -74,52 +85,57 @@ local getRepoRoot = function(path)
 end
 
 
-local getRepoData = function(repoPath)
-  local result = allRepos[repoPath]
+local get_repo_data = function(repo_path)
+  local result = all_repos[repo_path]
   if result == nil then
-    result = makeRecord()
-    allRepos[repoPath] = result
+    result = make_record()
+    all_repos[repo_path] = result
   end
 
   return result
 end
 
 
-local currentHeat = function(timeStampNow, repoData)
-  local half_life = getConfig('half_life')
-  local dayDelta = os.difftime(timeStampNow, repoData.timeStamp) / half_life
+local currentHeat = function(timestampNow, repoData)
+  local half_life = get_config('half_life')
+  local delta = os.difftime(timestampNow, repoData.timestamp) / half_life
+
+  local max_decay = get_config('max_decay')
+  if max_decay > 0.0 then
+    delta = math.min(max_decay, delta)
+  end
 
   -- reduce heat by the amount of half-lives that have passed (continuously)
-  return math.exp(math.log(0.5) * dayDelta) * repoData.heat
+  return math.exp(math.log(0.5) * delta) * repoData.heat
 end
 
 
-local incrementRepo = function(repoData)
-  local timeStamp = os.time()
-  local newHeat = 1 + currentHeat(timeStamp, repoData)
+local increment_repo = function(repoData)
+  local timestamp = os.time()
+  local newHeat = 1 + currentHeat(timestamp, repoData)
 
   repoData.heat = newHeat
-  repoData.timeStamp = timeStamp
+  repoData.timestamp = timestamp
 end
 
 
-local onFileTouched = function(path)
-  if allRepos[path] ~= nil then
+local on_file_touched = function(path)
+  if all_repos[path] ~= nil then
     -- shortcut for known repo path 
-    incrementRepo(getRepoData(path))
+    increment_repo(get_repo_data(path))
     save()
   else
-    local repoPath = getRepoRoot(path)
+    local repo_path = get_repo_root(path)
 
-    if repoPath ~= nil then
-      incrementRepo(getRepoData(repoPath))
+    if repo_path ~= nil then
+      increment_repo(get_repo_data(repo_path))
       save()
     end
   end
 end
 
 
-local startAutoCmd = function()
+local start_auto_cmd = function()
   local group = vim.api.nvim_create_augroup("RepoDecay", { clear = false })
 
   vim.api.nvim_clear_autocmds({ group = group })
@@ -127,31 +143,31 @@ local startAutoCmd = function()
   vim.api.nvim_create_autocmd("BufRead", {
     group = group,
     callback = function(e)
-      onFileTouched(e.match)
+      on_file_touched(e.match)
     end
   })
 end
 
-RD.setup = function(config)
+M.setup = function(config)
   actual_config = {}
   for k,v in pairs(default_config) do
     actual_config[k] = (config or default_config)[k] or v
   end
 
-  startAutoCmd()
+  start_auto_cmd()
 end
 
 -- Iterate them descending by heat
-RD.iterateRepoData = function()
-  local timeStamp = os.time()
+M.iterate_repo_data = function()
+  local timestamp = os.time()
   local snapshot = {}
   local prune = {}
 
-  local prune_heat = getConfig('prune_heat')
+  local prune_heat = get_config('prune_heat')
 
   -- snapshot current heat levels
-  for r,d in pairs(allRepos) do
-    local heat = currentHeat(timeStamp, d)
+  for r,d in pairs(all_repos) do
+    local heat = currentHeat(timestamp, d)
 
     -- remove items below minimum heat
     if heat > prune_heat then
@@ -165,7 +181,7 @@ RD.iterateRepoData = function()
     return a.heat > b.heat
   end)
 
-  local prune_count = getConfig('prune_count')
+  local prune_count = get_config('prune_count')
   if prune_count > 0 then
     -- iterate backwards from the end, removing items past the configured count
     for i=#snapshot, prune_count + 1, -1 do
@@ -176,7 +192,7 @@ RD.iterateRepoData = function()
 
   if #prune > 0 then
     for _, k in pairs(prune) do
-      allRepos[k] = nil
+      all_repos[k] = nil
     end
 
     save()
@@ -193,8 +209,8 @@ RD.iterateRepoData = function()
   end
 end
 
-RD.iterateRepos = function()
-  local iter = RD.iterateRepoData()
+M.iterate_repos = function()
+  local iter = M.iterate_repo_data()
   return function()
     local repo = iter()
     if repo ~= nil then
@@ -204,24 +220,24 @@ RD.iterateRepos = function()
   end
 end
 
-RD.getRepoData = function()
+M.get_repo_data = function()
   local results = {}
-  for repo in RD.iterateRepoData() do
+  for repo in M.iterate_repo_data() do
     table.insert(results, repo)
   end
   return results
 end
 
 -- Collect the iterator
-RD.getRepos = function()
+M.get_repos = function()
   local results = {}
-  for repo in RD.iterateRepos() do
+  for repo in M.iterate_repos() do
     table.insert(results, repo)
   end
   return results
 end
 
 
-RD.touch = onFileTouched
+M.touch = on_file_touched
 
-return RD
+return M
