@@ -55,8 +55,9 @@ local load_repos_section = function(dashboard, options, action)
 
   local count = 0
 
-  for repo in rd.iterate_repo_data() do
+  for repo in rd.iterate_repo_data(true) do
     local dir = repo.path
+
     table.insert(section, make_nav_item(repo.path, get_heat_highlight(options, repo.heat), function()
       rd.touch(dir)
       dashboard:update()

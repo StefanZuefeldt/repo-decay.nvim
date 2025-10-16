@@ -1,9 +1,11 @@
 local Path = require("plenary.path")
 
 local data_store_name = string.format("%s/repo-decay.json", vim.fn.stdpath("data"))
+local log_path_name = string.format("%s/repo-decay.log", vim.fn.stdpath("data"))
 
 -- probably should invert the name of these
 local data_store_path = Path:new(data_store_name)
+local log_path = Path:new(log_path_name)
 local all_repos = {}
 
 local M = {}
@@ -27,7 +29,10 @@ local default_config = {
   prune_heat = 1.0 / 128.0,
   -- Prune oldest items past this quantity
   --   Set to zero to disable prune by count
-  prune_count = 10
+  prune_count = 10,
+  -- Debug log
+  --   You don't need this.
+  log = false
 }
 
 local actual_config = nil
@@ -53,9 +58,15 @@ local save = function()
 end
 
 if data_store_path:exists() then
-  load()
+  load() -- Load existing data
 else
-  save()
+  save() -- Create an initial default file
+end
+
+local log = function(line)
+  if get_config('log') then
+    log_path:write(os.date("%Y-%m-%d %H:%M:%S") .. line .. '\n',  'a')
+  end
 end
 
 
@@ -110,7 +121,7 @@ local currentHeat = function(timestampNow, repoData)
 end
 
 
-local increment_repo = function(repoData)
+local update_repo = function(repoData, shouldIncrement)
   local timestamp = os.time()
   local newHeat = 1 + currentHeat(timestamp, repoData)
 
@@ -122,13 +133,15 @@ end
 local on_file_touched = function(path)
   if all_repos[path] ~= nil then
     -- shortcut for known repo path 
-    increment_repo(get_repo_data(path))
+    update_repo(get_repo_data(path), true)
     save()
   else
     local repo_path = get_repo_root(path)
 
     if repo_path ~= nil then
-      increment_repo(get_repo_data(repo_path))
+      local data = get_repo_data(repo_path)
+
+      update_repo(data, true)
       save()
     end
   end
@@ -158,7 +171,12 @@ M.setup = function(config)
 end
 
 -- Iterate them descending by heat
-M.iterate_repo_data = function()
+-- shouldTick: boolean to determine whether or not the updated timestamps should be recorded
+M.iterate_repo_data = function(shouldTick)
+  if shouldTick == nil then
+    shouldTick = false
+  end
+
   local timestamp = os.time()
   local snapshot = {}
   local prune = {}
@@ -174,6 +192,11 @@ M.iterate_repo_data = function()
       table.insert(snapshot, { path = r, heat = heat })
     else
       table.insert(prune, r)
+    end
+
+    if shouldTick then
+      d.timestamp = timestamp
+      d.heat = heat
     end
   end
 
@@ -194,7 +217,9 @@ M.iterate_repo_data = function()
     for _, k in pairs(prune) do
       all_repos[k] = nil
     end
+  end
 
+  if #prune > 0 or shouldTick then
     save()
   end
 
@@ -209,8 +234,8 @@ M.iterate_repo_data = function()
   end
 end
 
-M.iterate_repos = function()
-  local iter = M.iterate_repo_data()
+M.iterate_repos = function(shouldTick)
+  local iter = M.iterate_repo_data(shouldTick)
   return function()
     local repo = iter()
     if repo ~= nil then
@@ -220,18 +245,18 @@ M.iterate_repos = function()
   end
 end
 
-M.get_repo_data = function()
+M.get_repo_data = function(shouldTick)
   local results = {}
-  for repo in M.iterate_repo_data() do
+  for repo in M.iterate_repo_data(shouldTick) do
     table.insert(results, repo)
   end
   return results
 end
 
 -- Collect the iterator
-M.get_repos = function()
+M.get_repos = function(shouldTick)
   local results = {}
-  for repo in M.iterate_repos() do
+  for repo in M.iterate_repos(shouldTick) do
     table.insert(results, repo)
   end
   return results
