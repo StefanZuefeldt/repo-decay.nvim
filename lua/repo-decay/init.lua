@@ -57,6 +57,28 @@ local save = function()
   data_store_path:write(vim.json.encode(all_repos), "w")
 end
 
+
+-- Pull in any repo records another Neovim instance has written since we last
+-- loaded, so our save() doesn't clobber their updates. Newer timestamp wins
+-- per repo.
+local sync_from_disk = function()
+  if not data_store_path:exists() then
+    return
+  end
+
+  local ok, disk_repos = pcall(vim.json.decode, data_store_path:read())
+  if not ok or disk_repos == nil then
+    return
+  end
+
+  for path, record in pairs(disk_repos) do
+    local existing = all_repos[path]
+    if existing == nil or record.timestamp > existing.timestamp then
+      all_repos[path] = record
+    end
+  end
+end
+
 if data_store_path:exists() then
   load() -- Load existing data
 else
@@ -131,6 +153,8 @@ end
 
 
 local on_file_touched = function(path)
+  sync_from_disk()
+
   if all_repos[path] ~= nil then
     -- shortcut for known repo path 
     update_repo(get_repo_data(path), true)
@@ -177,6 +201,8 @@ M.iterate_repo_data = function(shouldTick)
     shouldTick = false
   end
 
+  sync_from_disk()
+
   local timestamp = os.time()
   local snapshot = {}
   local prune = {}
@@ -208,7 +234,7 @@ M.iterate_repo_data = function(shouldTick)
   if prune_count > 0 then
     -- iterate backwards from the end, removing items past the configured count
     for i=#snapshot, prune_count + 1, -1 do
-      table.insert(prune, snapshot.path)
+      table.insert(prune, snapshot[i].path)
       table.remove(snapshot, i)
     end
   end
