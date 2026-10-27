@@ -1,11 +1,8 @@
-local Path = require("plenary.path")
+local uv = vim.uv
 
-local data_store_name = string.format("%s/repo-decay.json", vim.fn.stdpath("data"))
-local log_path_name = string.format("%s/repo-decay.log", vim.fn.stdpath("data"))
-
--- probably should invert the name of these
-local data_store_path = Path:new(data_store_name)
-local log_path = Path:new(log_path_name)
+local data_store_path = vim.fs.joinpath(vim.fn.stdpath("data"), "repo-decay.json")
+local log_path = vim.fs.joinpath(vim.fn.stdpath("data"), "repo-decay.log")
+local is_windows = vim.fn.has("win32") == 1
 local all_repos = {}
 
 local M = {}
@@ -14,7 +11,7 @@ local M = {}
 ---@field half_life? number Amount of time for all heat to be halved. Default is one day.
 ---@field max_decay? number Maximum number of half-lives that can be processed at a time. Default is one.
 ---@field prune_heat? number The heat threshold below which repositories are pruned. Default is 1/128 (Seven half-lives).
----@field prune_count? number The maximum number of repositories tracked, beyond which the coldest are pruned. 
+---@field prune_count? number The maximum number of repositories tracked, beyond which the coldest are pruned.
 
 local default_config = {
   -- Heat halves daily
@@ -35,26 +32,51 @@ local default_config = {
   log = false
 }
 
-local actual_config = nil
+local actual_config = vim.deepcopy(default_config)
 
 local get_config = function(key)
-  if actual_config ~= nil then
-    if actual_config[key] ~= nil then
-      return actual_config[key]
-    end
+  return actual_config[key]
+end
+
+
+-- Returns the decoded store, or nil when it's missing or unreadable
+local read_store = function()
+  local fd = io.open(data_store_path, "r")
+  if not fd then
+    return nil
   end
+  local text = fd:read("*a")
+  fd:close()
 
-  return default_config[key]
+  local ok, data = pcall(vim.json.decode, text)
+  if ok and type(data) == "table" then
+    return data
+  end
+  return nil
 end
 
 
-local load = function()
-  all_repos = vim.json.decode(data_store_path:read())
+local write_file = function(path, text)
+  local fd = io.open(path, "w")
+  if not fd then
+    return false
+  end
+  fd:write(text)
+  fd:close()
+  return true
 end
 
-
+-- Write a temp file and rename it into place, so another Neovim instance never reads a half-written store
 local save = function()
-  data_store_path:write(vim.json.encode(all_repos), "w")
+  local text = vim.json.encode(all_repos)
+  local tmp = data_store_path .. ".tmp." .. uv.os_getpid()
+  -- libuv replaces an existing file on Windows (os.rename does not)
+  if write_file(tmp, text) and uv.fs_rename(tmp, data_store_path) then
+    return
+  end
+  -- Windows refuses the rename while another process has the store open; don't lose the save
+  os.remove(tmp)
+  write_file(data_store_path, text)
 end
 
 
@@ -62,32 +84,30 @@ end
 -- loaded, so our save() doesn't clobber their updates. Newer timestamp wins
 -- per repo.
 local sync_from_disk = function()
-  if not data_store_path:exists() then
-    return
-  end
-
-  local ok, disk_repos = pcall(vim.json.decode, data_store_path:read())
-  if not ok or disk_repos == nil then
+  local disk_repos = read_store()
+  if disk_repos == nil then
     return
   end
 
   for path, record in pairs(disk_repos) do
-    local existing = all_repos[path]
-    if existing == nil or record.timestamp > existing.timestamp then
-      all_repos[path] = record
+    if type(record) == "table" and type(record.timestamp) == "number" then
+      local existing = all_repos[path]
+      if existing == nil or record.timestamp > existing.timestamp then
+        all_repos[path] = record
+      end
     end
   end
 end
 
-if data_store_path:exists() then
-  load() -- Load existing data
-else
-  save() -- Create an initial default file
-end
+sync_from_disk()
 
 local log = function(line)
   if get_config('log') then
-    log_path:write(os.date("%Y-%m-%d %H:%M:%S") .. line .. '\n',  'a')
+    local fd = io.open(log_path, "a")
+    if fd then
+      fd:write(os.date("%Y-%m-%d %H:%M:%S") .. line .. '\n')
+      fd:close()
+    end
   end
 end
 
@@ -101,20 +121,17 @@ end
 
 
 local get_repo_root = function(path)
-  -- Do this on windows only
-  local path_fix = path:gsub([[/]], [[\]])
-  local path_path = Path:new(path_fix)
-  if not path_path:is_dir() then
-    path_path = path_path:parent()
+  if is_windows then
+    path = path:gsub([[/]], [[\]])
   end
+  local dir = vim.fn.isdirectory(path) == 1 and path or vim.fn.fnamemodify(path, ":h")
 
-  local result = vim.fn.systemlist({"git", "-C", path_path:absolute(), "rev-parse", "--show-toplevel"})
+  local result = vim.fn.systemlist({"git", "-C", vim.fn.fnamemodify(dir, ":p"), "rev-parse", "--show-toplevel"})
 
-  if (vim.shell_error ~= 0 and vim.shell_error ~= nil) or (#result > 0 and vim.startswith(result[1], "fatal:")) then
+  if vim.v.shell_error ~= 0 or #result == 0 or vim.startswith(result[1], "fatal:") then
     return nil
-  else
-    return result[1]
   end
+  return result[1]
 end
 
 
@@ -143,7 +160,7 @@ local currentHeat = function(timestampNow, repoData)
 end
 
 
-local update_repo = function(repoData, shouldIncrement)
+local update_repo = function(repoData)
   local timestamp = os.time()
   local newHeat = 1 + currentHeat(timestamp, repoData)
 
@@ -156,16 +173,14 @@ local on_file_touched = function(path)
   sync_from_disk()
 
   if all_repos[path] ~= nil then
-    -- shortcut for known repo path 
-    update_repo(get_repo_data(path), true)
+    -- shortcut for known repo path
+    update_repo(get_repo_data(path))
     save()
   else
     local repo_path = get_repo_root(path)
 
     if repo_path ~= nil then
-      local data = get_repo_data(repo_path)
-
-      update_repo(data, true)
+      update_repo(get_repo_data(repo_path))
       save()
     end
   end
@@ -185,11 +200,9 @@ local start_auto_cmd = function()
   })
 end
 
+---@param config? repo-decay.Config
 M.setup = function(config)
-  actual_config = {}
-  for k,v in pairs(default_config) do
-    actual_config[k] = (config or default_config)[k] or v
-  end
+  actual_config = vim.tbl_extend("force", vim.deepcopy(default_config), config or {})
 
   start_auto_cmd()
 end

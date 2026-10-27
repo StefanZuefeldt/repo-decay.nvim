@@ -10,7 +10,7 @@ local option_keys = {
 ---@class repo-decay.snacks.Options
 ---@field limit? number Limits the number of results.  Default nil.
 ---@field heat_levels repo-decay.snacks.HeatLevel[] Ordered array of heat levels - applies the first matching heat level found
----@field action fun(directory:string,dashboard:snacks.dashboard.Class) Action to run upon selecting the given project directory
+---@field action? fun(directory:string,dashboard:snacks.dashboard.Class) Action to run upon selecting the given project directory. Default: open it in a new tab
 
 ---@class repo-decay.snacks.HeatLevel
 ---@field heat number? Minimum heat level to apply the given highlight
@@ -26,8 +26,23 @@ local default_options = {
     { hl = "markdownH6" }
   },
 
-  action = nil
+  action = function(dir)
+    vim.cmd('tabnew')
+    vim.cmd.tcd(dir)
+  end
 }
+
+local resolve_options = function(options)
+  local opts = {}
+  for _,k in ipairs(option_keys) do
+    if options[k] == nil then
+      opts[k] = default_options[k]
+    else
+      opts[k] = options[k]
+    end
+  end
+  return opts
+end
 
 local make_nav_item = function(dir, hl, fn)
   return {
@@ -41,7 +56,7 @@ end
 
 
 local get_heat_highlight = function(options, heat)
-  for _,h in pairs(options.heat_levels) do
+  for _,h in ipairs(options.heat_levels) do
     if h.heat == nil or heat > h.heat then
       return h.hl
     end
@@ -100,13 +115,8 @@ M.format = {
 
 
 M.create_section = function(dashboard, options, action)
-  local opts = {}
-
-  for _,k in pairs(option_keys) do
-    opts[k] = options[k] or default_options[k]
-  end
-
-  return load_repos_section(dashboard, opts, action)
+  local opts = resolve_options(options)
+  return load_repos_section(dashboard, opts, action or opts.action)
 end
 
 
@@ -116,11 +126,7 @@ M.dashboard_extension = {
   },
   templates = {
     repo_decay_projects = function(options)
-      local opts = {}
-
-      for _,k in pairs(option_keys) do
-        opts[k] = options[k] or default_options[k]
-      end
+      local opts = resolve_options(options)
 
       return function(dashboard)
         return load_repos_section(dashboard, opts, opts.action)
